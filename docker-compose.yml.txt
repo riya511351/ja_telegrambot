@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  web:
+    build: .
+    ports:
+      - "80:80"
+    environment:
+      - BOT_TOKEN=${BOT_TOKEN}
+      - INSTAGRAM_URL=${INSTAGRAM_URL}
+      - ADMIN_USERNAME=${ADMIN_USERNAME}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+    volumes:
+      - ./:/var/www/html/
+      - ./error.log:/var/www/html/error.log
+      - ./users.json:/var/www/html/users.json
+      - ./content_db.json:/var/www/html/content_db.json

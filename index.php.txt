@@ -1,0 +1,343 @@
+<?php
+require_once __DIR__ . '/vendor/autoload.php';
+
+// Load environment variables
+$botToken = getenv('BOT_TOKEN');
+$instagramUrl = getenv('INSTAGRAM_URL') ?: 'https://instagram.com/your_instagram_here';
+$adminUsername = getenv('ADMIN_USERNAME') ?: 'admin';
+$adminPassword = getenv('ADMIN_PASSWORD') ?: 'pass123';
+$dbFile = 'content_db.json';
+
+// Initialize Telegram Bot
+$telegram = new Telegram\Bot\Api($botToken);
+
+// Helper Functions
+function isValidUrl($url) {
+    return preg_match('/^https?:\/\//i', trim($url));
+}
+
+function parseLinksBlock($text) {
+    $parts = preg_split('/[\n,]/', $text);
+    $links = array_filter(array_map('trim', $parts));
+    return array_filter($links, 'isValidUrl');
+}
+
+function load_db() {
+    global $dbFile;
+    if (!file_exists($dbFile)) {
+        save_db([]);
+        return [];
+    }
+    return json_decode(file_get_contents($dbFile), true);
+}
+
+function save_db($db) {
+    global $dbFile;
+    file_put_contents($dbFile, json_encode($db, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+}
+
+function get_content($db, $content_id) {
+    return $db[strtoupper($content_id)] ?? null;
+}
+
+function list_ids_by_type($db, $type) {
+    $filtered = array_filter($db, function($item) use ($type) {
+        return strtolower($item['type'] ?? '') === strtolower($type);
+    });
+    return array_keys($filtered);
+}
+
+// Keyboard Markups
+function main_menu_kb() {
+    global $instagramUrl;
+    return json_encode([
+        'inline_keyboard' => [
+            [['text' => '📷 Instagram', 'url' => $instagramUrl]],
+            [['text' => '🎁 Free Links', 'callback_data' => 'menu_free']],
+            [['text' => '💎 Premium', 'callback_data' => 'menu_premium']],
+            [['text' => '🛠 Admin', 'callback_data' => 'menu_admin']]
+        ]
+    ]);
+}
+
+function admin_menu_kb() {
+    return json_encode([
+        'inline_keyboard' => [
+            [
+                ['text' => '➕ Add Content', 'callback_data' => 'admin_add'],
+                ['text' => '✏ Edit Content', 'callback_data' => 'admin_edit']
+            ],
+            [
+                ['text' => '❌ Delete Content', 'callback_data' => 'admin_delete'],
+                ['text' => '📜 View All', 'callback_data' => 'admin_view']
+            ],
+            [['text' => '⬅ Back to Home', 'callback_data' => 'home']]
+        ]
+    ]);
+}
+
+function back_home_kb() {
+    return json_encode([
+        'inline_keyboard' => [
+            [['text' => '⬅ Back to Home', 'callback_data' => 'home']]
+        ]
+    ]);
+}
+
+function id_or_list_kb($prefix) {
+    return json_encode([
+        'inline_keyboard' => [
+            [['text' => '🔎 Enter Content ID', 'callback_data' => $prefix.'_ask_id']],
+            [['text' => '📃 List All IDs', 'callback_data' => $prefix.'_list_ids']],
+            [['text' => '⬅ Back to Home', 'callback_data' => 'home']]
+        ]
+    ]);
+}
+
+function content_links_kb($photo_links, $video_links) {
+    $buttons = [];
+    
+    foreach ($photo_links as $i => $link) {
+        $buttons[] = [['text' => "📷 Photo ".($i+1), 'url' => $link]];
+    }
+    
+    foreach ($video_links as $i => $link) {
+        $buttons[] = [['text' => "🎥 Video ".($i+1), 'url' => $link]];
+    }
+    
+    if (empty($buttons)) {
+        $buttons[] = [['text' => "🔗 No Links Available", 'callback_data' => 'noop']];
+    }
+    
+    $buttons[] = [['text' => '⬅ Back to Home', 'callback_data' => 'home']];
+    
+    return json_encode(['inline_keyboard' => $buttons]);
+}
+
+// Message Handlers
+function handleStart($chatId, $editMessageId = null) {
+    global $telegram;
+    $text = "👋 Welcome to Just Avira Bot!\n\nYour one-stop destination for exclusive content.\n\nChoose an option below to get started:";
+    
+    if ($editMessageId) {
+        $telegram->editMessageText([
+            'chat_id' => $chatId,
+            'message_id' => $editMessageId,
+            'text' => $text,
+            'reply_markup' => main_menu_kb()
+        ]);
+    } else {
+        $telegram->sendMessage([
+            'chat_id' => $chatId,
+            'text' => $text,
+            'reply_markup' => main_menu_kb()
+        ]);
+    }
+}
+
+function handleMenuFree($chatId, $messageId) {
+    global $telegram;
+    $telegram->editMessageText([
+        'chat_id' => $chatId,
+        'message_id' => $messageId,
+        'text' => "🎁 Free Content Zone!\nChoose an option:",
+        'reply_markup' => id_or_list_kb('free')
+    ]);
+}
+
+function handleFreeListIds($chatId, $messageId) {
+    global $telegram;
+    $db = load_db();
+    $ids = list_ids_by_type($db, 'Free');
+    $text = "📃 Free Content IDs:\n" . (empty($ids) ? "— none yet —" : implode("\n", $ids));
+    
+    $telegram->editMessageText([
+        'chat_id' => $chatId,
+        'message_id' => $messageId,
+        'text' => $text,
+        'reply_markup' => back_home_kb()
+    ]);
+}
+
+function handleFreeAskId($chatId, $messageId) {
+    global $telegram;
+    $telegram->editMessageText([
+        'chat_id' => $chatId,
+        'message_id' => $messageId,
+        'text' => "🔎 Enter your Free Content ID (e.g., JA0001):",
+        'reply_markup' => back_home_kb()
+    ]);
+    
+    // Store state in session or database
+    // In a real implementation, you'd need to track conversation state
+}
+
+function handleFreeReceiveId($chatId, $text) {
+    global $telegram;
+    $cid = strtoupper(trim($text));
+    $db = load_db();
+    $row = get_content($db, $cid);
+    
+    if (!$row || strtolower($row['type'] ?? '') !== 'free') {
+        $telegram->sendMessage([
+            'chat_id' => $chatId,
+            'text' => "❌ Invalid or non-free ID. Please try again.",
+            'reply_markup' => back_home_kb()
+        ]);
+        return;
+    }
+    
+    sendContentCard($chatId, $cid, $row);
+}
+
+function sendContentCard($chatId, $cid, $row, $messageId = null) {
+    global $telegram;
+    
+    $title = $row['title'] ?? '—';
+    $photos = $row['photos'] ?? 0;
+    $videos = $row['videos'] ?? 0;
+    $p_links = $row['photo_links'] ?? [];
+    $v_links = $row['video_links'] ?? [];
+    
+    $text = "✅ Content Found!\n" .
+            "📌 ID: $cid\n" .
+            "🧾 Title: $title\n" .
+            "📷 Photos: $photos\n" .
+            "🎥 Videos: $videos\n\n" .
+            "Tap a link below to open:";
+    
+    if ($messageId) {
+        $telegram->editMessageText([
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => $text,
+            'reply_markup' => content_links_kb($p_links, $v_links)
+        ]);
+    } else {
+        $telegram->sendMessage([
+            'chat_id' => $chatId,
+            'text' => $text,
+            'reply_markup' => content_links_kb($p_links, $v_links)
+        ]);
+    }
+}
+
+// Admin Handlers
+function handleMenuAdmin($chatId, $messageId) {
+    global $telegram;
+    // Reset any prior auth attempt
+    // In a real implementation, you'd track this in a session/database
+    
+    $telegram->editMessageText([
+        'chat_id' => $chatId,
+        'message_id' => $messageId,
+        'text' => "🛠 Admin Login\nPlease enter your username:",
+        'reply_markup' => back_home_kb()
+    ]);
+    
+    // Set state to expect username
+}
+
+function handleAdminLoginUsername($chatId, $text) {
+    global $telegram, $adminUsername, $adminPassword;
+    
+    // Store pending username (in a real app, use sessions/database)
+    $pendingUsername = trim($text);
+    
+    $telegram->sendMessage([
+        'chat_id' => $chatId,
+        'text' => "🔑 Please enter your password:",
+        'reply_markup' => json_encode(['remove_keyboard' => true])
+    ]);
+    
+    // Set state to expect password and store pending username
+}
+
+function handleAdminLoginPassword($chatId, $pendingUsername, $password) {
+    global $telegram, $adminUsername, $adminPassword;
+    
+    if ($pendingUsername === $adminUsername && trim($password) === $adminPassword) {
+        // Authentication successful
+        // Store auth status in session/database
+        
+        $telegram->sendMessage([
+            'chat_id' => $chatId,
+            'text' => "✅ Access Granted! Welcome, Admin.",
+            'reply_markup' => admin_menu_kb()
+        ]);
+    } else {
+        $telegram->sendMessage([
+            'chat_id' => $chatId,
+            'text' => "🚫 Access Denied. Wrong credentials.",
+            'reply_markup' => back_home_kb()
+        ]);
+    }
+}
+
+// Main Webhook Handler
+$input = file_get_contents('php://input');
+$update = json_decode($input, true);
+
+if (!$update) {
+    http_response_code(400);
+    exit;
+}
+
+try {
+    if (isset($update['message'])) {
+        $message = $update['message'];
+        $chatId = $message['chat']['id'];
+        $text = $message['text'] ?? '';
+        
+        if (strpos($text, '/start') === 0) {
+            handleStart($chatId);
+        } elseif (isset($message['text'])) {
+            // Handle text messages based on conversation state
+            // In a real implementation, you'd check the current state
+            
+            // Example: If expecting free content ID
+            // handleFreeReceiveId($chatId, $text);
+        }
+    } elseif (isset($update['callback_query'])) {
+        $callback = $update['callback_query'];
+        $chatId = $callback['message']['chat']['id'];
+        $messageId = $callback['message']['message_id'];
+        $data = $callback['data'];
+        
+        switch ($data) {
+            case 'home':
+                handleStart($chatId, $messageId);
+                break;
+            case 'menu_free':
+                handleMenuFree($chatId, $messageId);
+                break;
+            case 'free_list_ids':
+                handleFreeListIds($chatId, $messageId);
+                break;
+            case 'free_ask_id':
+                handleFreeAskId($chatId, $messageId);
+                break;
+            case 'menu_admin':
+                handleMenuAdmin($chatId, $messageId);
+                break;
+            // Add all other callback cases
+            default:
+                // Handle other callbacks
+                break;
+        }
+        
+        // Answer callback query to stop Telegram's loading indicator
+        $telegram->answerCallbackQuery([
+            'callback_query_id' => $callback['id']
+        ]);
+    }
+} catch (Exception $e) {
+    file_put_contents('error.log', date('Y-m-d H:i:s') . ' - ' . $e->getMessage() . "\n", FILE_APPEND);
+    http_response_code(500);
+}
+
+// For webhook verification
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['test'])) {
+    echo "Webhook is working!";
+    exit;
+}
